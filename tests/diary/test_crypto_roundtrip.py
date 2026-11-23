@@ -34,7 +34,7 @@ FUNCTION_NAMES = frozenset(
 
 
 def extract_functions():
-    path = Path(__file__).resolve().parents[1] / "diary_app.py"
+    path = Path(__file__).resolve().parents[2] / "legacy" / "diary" / "diary_app.py"
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     nodes = [
         node

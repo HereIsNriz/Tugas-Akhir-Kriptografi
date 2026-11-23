@@ -1,3 +1,10 @@
 pillow
 opencv-contrib-python>=4.10
 numpy
+
+streamlit
+cryptography
+
+fastapi
+uvicorn
+python-multipart

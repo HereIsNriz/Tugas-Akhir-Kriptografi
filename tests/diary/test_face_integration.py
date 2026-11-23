@@ -13,7 +13,7 @@ import face_auth
 import migrate_face
 import setup_face_models
 
-BASE = Path(__file__).resolve().parents[1]
+BASE = Path(__file__).resolve().parents[2] / "legacy" / "diary"
 
 
 class AppWrapperTests(unittest.TestCase):

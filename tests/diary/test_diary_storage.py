@@ -49,7 +49,7 @@ class StorageTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="diary-storage-tests-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
-        project = Path(__file__).resolve().parents[1]
+        project = Path(__file__).resolve().parents[2] / "legacy" / "diary"
         self.assertNotIn(project, (self.root, *self.root.parents))
         self.base = self.root / "legacy-project"
         self.data = self.base / "data"

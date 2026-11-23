@@ -228,3 +228,125 @@ disederhanakan dan **belum layak untuk data sensitif di produksi**:
 - Private key dan profil embedding wajah belum dienkripsi at-rest.
 - Biometrik belum memiliki liveness detection dan masih perlu evaluasi
   false acceptance/false rejection menggunakan kamera dan pengguna nyata.
+
+## MediLock (Streamlit lokal)
+
+Di Windows, dari direktori repo:
+
+```cmd
+python -m pip install -r requirements.txt
+python setup_face_models.py
+python -m streamlit run MediLock_Local/streamlit_app.py --server.address 127.0.0.1 --server.maxUploadSize 10
+```
+
+Buka http://127.0.0.1:8501. Pasang flashdisk yang dikenali sebagai removable drive,
+dengan `license.key` di direktori akar dan isi `KUNCI-MEDILOCK-2026`.
+Sambungkan webcam dan izinkan akses kamera untuk aplikasi desktop Windows.
+Formulir login dan registrasi membuka jendela kamera OpenCV pada laptop server.
+Tekan Q di jendela kamera untuk membatalkan.
+
+Data ada di `MediLock_Local/data`. Cadangkan seluruh folder tersebut sebelum migrasi,
+termasuk database, kunci, dan model wajah. Migrasi pertama mencadangkan database
+ke `medilock.pre-upgrade.db` dan menambahkan tabel profil serta berkas.
+Aplikasi desktop lama dan dashboard memakai database yang sama. Tutup Tkinter
+selama demo Streamlit. Gunakan data sintetis.
+
+Skenario demo:
+
+1. Masuk atau daftar dengan dongle, password, dan wajah.
+2. Buat dua pasien bernama sama dan cari profil dengan nomor MED.
+3. Simpan pemeriksaan, unggah PDF, unduh, lalu bandingkan isi berkas.
+4. Tambah citra dengan catatan tersembunyi dan baca dari profil.
+5. Verifikasi rantai di Keamanan & Audit. Unduh .rsa, verifikasi,
+   lalu ubah satu byte pada salinan dan periksa bahwa hash ditolak.
+6. Tautkan catatan lama secara manual dan uji bahwa akun lain tidak bisa
+   mengakses profil serta berkas tersebut.
+
+## MediLock dengan React dan FastAPI
+
+Jalankan dari direktori repo dengan Python dan Node.js 22:
+
+```bash
+python -m pip install -r requirements.txt
+python setup_face_models.py
+cd apps/medilock/frontend
+npm ci
+npm run build
+cd ../../..
+python -m uvicorn medilock_api:app --app-dir apps/medilock/backend --host 127.0.0.1 --port 8000
+```
+
+Buka http://127.0.0.1:8000. FastAPI menyajikan frontend dan API pada alamat yang sama.
+Jalankan ulang build setelah mengubah frontend. Gunakan satu worker lokal karena
+sesi disimpan di memori server. Login perlu diulang setelah server berhenti
+atau sesi kedaluwarsa. Setelah username, password, dan dongle diperiksa,
+izinkan kamera di browser. Posisikan satu wajah di tengah pratinjau dan ikuti
+progres. Gunakan **Batal** untuk kembali ke formulir.
+
+Untuk demo tanpa flashdisk, ganti perintah terakhir dengan perintah Git Bash ini:
+
+```bash
+MEDILOCK_DEMO=1 python -m uvicorn medilock_api:app --app-dir apps/medilock/backend --host 127.0.0.1 --port 8000
+```
+
+Di CMD, jalankan `set MEDILOCK_DEMO=1` sebelum menjalankan Uvicorn.
+Mode demo masih memerlukan password dan webcam. Gunakan data sintetis.
+React memakai database dan artefak yang sama seperti Streamlit di MediLock_Local/data. Cadangkan
+`MediLock_Local/data` sebelum menjalankan migrasi dan tutup aplikasi MediLock
+lain saat menggunakan frontend React.
+
+
+### Struktur dan administrator
+
+- Aplikasi aktif ada di `apps/medilock/backend` dan `apps/medilock/frontend`.
+- Aplikasi diary dan antarmuka MediLock terdahulu ada di `legacy`.
+- Materi, spesifikasi fitur, design system, dan mockup ada di `docs`.
+- Presentasi diary ada di `presentation/diary`.
+
+Buat administrator pertama dari komputer server. Masukkan password saat diminta
+dan selesaikan pendaftaran wajah pada jendela OpenCV.
+
+```bash
+MEDILOCK_DEMO=1 python apps/medilock/backend/bootstrap_admin.py admin
+```
+
+Untuk Secure Mode, jalankan perintah yang sama tanpa `MEDILOCK_DEMO=1`.
+Pendaftaran dari browser membuat akun Tenaga Medis. Buka profil pasien untuk
+mengelola pemeriksaan, dokumen, dan citra. Perlindungan berkas berjalan saat
+penyimpanan dan pengunduhan. Halaman Keamanan & Audit menampilkan aktivitas akun
+dan pemeriksaan integritas. Verifikasi berkas lama tersedia di Detail Teknis.
+
+### Rekam ulang akun MediLock lama
+
+Cadangkan folder `MediLock_Local/data`, tutup aplikasi MediLock, dan pasang dongle
+yang berisi `license.key`. Jalankan perintah berikut di laptop server. Masukkan
+password akun dan rekam wajah pemilik di jendela OpenCV. Tekan Q atau Esc untuk
+membatalkan.
+
+```bash
+python apps/medilock/backend/reenroll_face.py nama_akun
+```
+
+Untuk latihan pada salinan, tambahkan `--database path/ke/salinan/medilock.db`
+dan salin juga kunci akun ke folder database tersebut. ID akun, password, dan
+data klinis tetap dapat dipakai. Profil YuNet/SFace tersimpan di database dan
+dipakai bersama oleh React, Streamlit, serta Tkinter. Perekaman ulang mencabut
+sesi web dan Streamlit akun tersebut. Frame kamera diproses di memori.
+
+### Pengujian wajah MediLock
+
+Pasang dependensi pengujian API dengan `python -m pip install httpx`, lalu
+jalankan `python -B -m unittest discover -s tests`.
+Uji browser juga dijalankan jika Playwright dan build frontend tersedia.
+Siapkan browser pengujian dengan `python -m pip install playwright` dan
+`python -m playwright install chromium`. Jalankan build frontend sebelum tes.
+
+Untuk evaluasi dengan webcam, gunakan database salinan dan password yang benar.
+Coba login dengan wajah pemilik dan beberapa orang lain pada akun yang sama.
+Ulangi dalam pencahayaan dan jarak berbeda. Catat penerimaan dan penolakan
+untuk menilai ambang cosine awal 0,50. Saat mendaftar, coba dua wajah sekaligus
+dan dua orang bergantian. Uji juga izin ditolak, Batal, waktu habis, dan dongle
+dicabut. Pastikan progres direset saat wajah hilang atau berubah, kamera berhenti
+saat proses berakhir, dan sesi atau akun hanya dibuat setelah verifikasi lolos.
+Setelah merekam ulang akun pada salinan database, buka catatan lamanya kembali.
+Evaluasi ketahanan terhadap foto atau video memerlukan pengujian liveness.

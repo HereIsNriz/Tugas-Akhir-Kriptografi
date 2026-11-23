@@ -55,6 +55,20 @@ pemulihan akun jarak jauh atau fallback otomatis di login.
 
 ## Validasi dan batas keamanan
 
+### MediLock
+
+MediLock memakai detektor YuNet, embedding SFace dan ambang awal yang sama.
+Browser menampilkan webcam dan mengirim satu frame JPEG per permintaan setelah
+server memeriksa kredensial dan dongle. FastAPI menghitung skor dan durasi,
+memerlukan 12 sampel untuk daftar atau delapan kecocokan selama minimal dua
+detik untuk masuk. Jendela izin kamera berlaku hingga 30 detik. Sejak frame
+pertama, batasnya 40 detik untuk daftar dan 12 detik untuk masuk. Progres
+berulang dari awal ketika wajah hilang, ada beberapa wajah, atau identitas
+berubah. Profil embedding tersimpan di database MediLock, dan frame dibuang
+setelah diproses. Panduan perekaman ulang tersedia di [README](../README.md#rekam-ulang-akun-medilock-lama).
+
+### Pengujian
+
 Tes `python -B -m unittest discover -s tests -v` mencakup keputusan temporal,
 cosine, penolakan embedding/profil invalid, mixed identity, pembatalan pada frame
 sukses, beberapa wajah, kamera/error dan cleanup memakai mock. Tes logika ini

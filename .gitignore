@@ -30,3 +30,8 @@ Thumbs.db
 
 # Environment
 .env
+
+MediLock_Local/data/*.db*
+MediLock_Local/data/*.pem
+MediLock_Local/data/face_*
+MediLock_Local/data/rsa_*

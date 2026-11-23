@@ -13,7 +13,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
 
-BASE = os.path.dirname(os.path.abspath(__file__))
+BASE = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../MediLock_Local"))
 DB_FILE = os.path.join(BASE, "data", "medilock.db")
 
 # ---- tema (sama dengan aplikasi) ----

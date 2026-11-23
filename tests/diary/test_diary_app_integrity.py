@@ -16,7 +16,7 @@ from unittest.mock import Mock
 import diary_storage
 import rsa_files
 
-SOURCE = Path(__file__).resolve().parents[1] / "diary_app.py"
+SOURCE = Path(__file__).resolve().parents[2] / "legacy" / "diary" / "diary_app.py"
 
 
 class AppIntegrityTests(unittest.TestCase):

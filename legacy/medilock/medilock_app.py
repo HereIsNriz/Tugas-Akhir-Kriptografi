@@ -17,13 +17,9 @@ Install:  pip install pillow opencv-contrib-python
 Jalankan: python medilock_app.py
 """
 import os
-import re
 import json
-import time
 import base64
 import hashlib
-import hmac
-import secrets
 import sqlite3
 import string
 import ctypes
@@ -32,30 +28,18 @@ import tkinter as tk
 from tkinter import ttk, filedialog
 
 try:
-    import cv2
-    import numpy as np
-    HAS_CV = hasattr(cv2, "face")      # butuh opencv-contrib-python
-except ImportError:
-    HAS_CV = False
-
-try:
     from PIL import Image
     HAS_PIL = True
 except ImportError:
     HAS_PIL = False
 
 # ====================== KONFIGURASI ======================
-DONGLE_WAJIB = True            # False hanya untuk testing tanpa flashdisk
-DONGLE_HANYA_REMOVABLE = True  # Ubah ke False jika flashdisk tidak terdeteksi
-DONGLE_KEY = "KUNCI-MEDILOCK-2026"  # isi file license.key di flashdisk
 DIFFICULTY = "000"             # tingkat kesulitan proof of work
-FACE_THRESHOLD = 70            # makin kecil = makin ketat
 
-BASE = os.path.dirname(os.path.abspath(__file__))
+BASE = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../MediLock_Local"))
 DATA = os.path.join(BASE, "data")
 os.makedirs(DATA, exist_ok=True)
 DB_FILE = os.path.join(DATA, "medilock.db")
-CASCADE_NAMA = "haarcascade_frontalface_default.xml"
 KATEGORI = ["Hasil Laboratorium", "Resep Dokter", "Catatan Pemeriksaan"]
 TAG_KATEGORI = {"Hasil Laboratorium": "LAB", "Resep Dokter": "RESEP", "Catatan Pemeriksaan": "PERIKSA"}
 
@@ -82,212 +66,25 @@ FONT_TULIS = ("Segoe UI", 11)
 FONT_MONO = ("Consolas", 9)
 
 
-# ====================== 1. DONGLE ======================
-def cek_dongle():
-    if not DONGLE_WAJIB:
-        return True
-    if not hasattr(ctypes, "windll"):
-        return False
-    for huruf in string.ascii_uppercase:
-        root = f"{huruf}:\\"
-        if DONGLE_HANYA_REMOVABLE and ctypes.windll.kernel32.GetDriveTypeW(root) != 2:
-            continue
-        path = root + "license.key"
-        if os.path.isfile(path):
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    if f.read().strip() == DONGLE_KEY:
-                        return True
-            except OSError:
-                pass
-    return False
+from medilock_core import (
+    cek_dongle,
+    super_encrypt,
+    super_decrypt,
+    rsa_encrypt_bytes,
+    rsa_decrypt_bytes,
+    muat_rsa,
+    stego_embed,
+    stego_extract,
+    sha256,
+    hitung_hash,
+)
 
-
-# ====================== 2. PASSWORD (HASH) ======================
-def hash_password(password, salt):
-    return hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 100_000).hex()
-
-
-# ====================== 3. SUPER ENKRIPSI: VIGENERE + LFSR ======================
-def vigenere_enc(data: bytes, key: bytes) -> bytes:
-    return bytes((b + key[i % len(key)]) % 256 for i, b in enumerate(data))
-
-
-def vigenere_dec(data: bytes, key: bytes) -> bytes:
-    return bytes((b - key[i % len(key)]) % 256 for i, b in enumerate(data))
-
-
-def lfsr_keystream(seed: int, n: int) -> bytes:
-    """LFSR 16-bit, polinomial x^16 + x^14 + x^13 + x^11 + 1."""
-    state = seed & 0xFFFF
-    if state == 0:
-        state = 0xACE1
-    out = bytearray()
-    for _ in range(n):
-        byte = 0
-        for _ in range(8):
-            out_bit = state & 1
-            fb = (state ^ (state >> 2) ^ (state >> 3) ^ (state >> 5)) & 1
-            state = (state >> 1) | (fb << 15)
-            byte = (byte << 1) | out_bit
-        out.append(byte)
-    return bytes(out)
-
-
-def _lfsr_xor(data: bytes, password: str) -> bytes:
-    seed = int.from_bytes(hashlib.sha256(password.encode()).digest()[:2], "big")
-    ks = lfsr_keystream(seed, len(data))
-    return bytes(a ^ b for a, b in zip(data, ks))
-
-
-def super_encrypt(teks: str, password: str) -> str:
-    """Plaintext -> Vigenere -> LFSR (XOR) -> Base64."""
-    v = vigenere_enc(teks.encode("utf-8"), password.encode())
-    return base64.b64encode(_lfsr_xor(v, password)).decode()
-
-
-def super_decrypt(cipher_b64: str, password: str) -> str:
-    """Base64 -> LFSR (XOR) -> Vigenere -> Plaintext."""
-    v = _lfsr_xor(base64.b64decode(cipher_b64), password)
-    return vigenere_dec(v, password.encode()).decode("utf-8")
-
-
-# ====================== 4. RSA (UNTUK FILE) ======================
-def _is_prime(n, k=20):
-    if n < 2:
-        return False
-    for p in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29):
-        if n % p == 0:
-            return n == p
-    d, r = n - 1, 0
-    while d % 2 == 0:
-        d //= 2
-        r += 1
-    for _ in range(k):
-        a = secrets.randbelow(n - 3) + 2
-        x = pow(a, d, n)
-        if x in (1, n - 1):
-            continue
-        for _ in range(r - 1):
-            x = pow(x, 2, n)
-            if x == n - 1:
-                break
-        else:
-            return False
-    return True
-
-
-def _gen_prime(bits):
-    while True:
-        c = secrets.randbits(bits) | (1 << (bits - 1)) | 1
-        if _is_prime(c):
-            return c
-
-
-def rsa_keygen(bits=1024):
-    e = 65537
-    while True:
-        p, q = _gen_prime(bits // 2), _gen_prime(bits // 2)
-        if p == q:
-            continue
-        phi = (p - 1) * (q - 1)
-        if phi % e != 0:
-            break
-    return {"n": p * q, "e": e, "d": pow(e, -1, phi), "p": p, "q": q}
-
-
-def rsa_encrypt_bytes(data: bytes, key) -> bytes:
-    n, e = key["n"], key["e"]
-    k = (n.bit_length() + 7) // 8
-    size = k - 2                      # 1 byte untuk prefix 0x01
-    out = bytearray(b"RSAF")
-    for i in range(0, len(data), size):
-        m = int.from_bytes(b"\x01" + data[i:i + size], "big")
-        out += pow(m, e, n).to_bytes(k, "big")
-    return bytes(out)
-
-
-def rsa_decrypt_bytes(blob: bytes, key) -> bytes:
-    if blob[:4] != b"RSAF":
-        raise ValueError("Bukan file hasil enkripsi RSA aplikasi ini.")
-    n, d, p, q = key["n"], key["d"], key["p"], key["q"]
-    k = (n.bit_length() + 7) // 8
-    dp, dq, qinv = d % (p - 1), d % (q - 1), pow(q, -1, p)
-    out = bytearray()
-    body = blob[4:]
-    for i in range(0, len(body), k):
-        c = int.from_bytes(body[i:i + k], "big")
-        m1, m2 = pow(c, dp, p), pow(c, dq, q)       # CRT supaya lebih cepat
-        m = m2 + ((qinv * (m1 - m2)) % p) * q
-        raw = m.to_bytes((m.bit_length() + 7) // 8, "big")
-        out += raw[1:]                               # buang prefix 0x01
-    return bytes(out)
-
-
-def path_rsa(username):
-    return os.path.join(DATA, f"rsa_{username}.json")
-
-
-def path_wajah(username):
-    return os.path.join(DATA, f"face_{username}.yml")
-
-
-def muat_rsa(username):
-    """Tiap akun punya pasangan kunci RSA sendiri."""
-    path = path_rsa(username)
-    if os.path.exists(path):
-        with open(path) as f:
-            return json.load(f)
-    key = rsa_keygen(1024)
-    with open(path, "w") as f:
-        json.dump(key, f)
-    return key
-
-
-# ====================== 5. STEGANOGRAFI LSB ======================
-def stego_embed(src, dst, payload: bytes):
-    img = Image.open(src).convert("RGB")
-    data = len(payload).to_bytes(4, "big") + payload
-    bits = "".join(f"{b:08b}" for b in data)
-    flat = [c for px in img.getdata() for c in px]
-    if len(bits) > len(flat):
-        raise ValueError("Gambar terlalu kecil untuk pesan ini.")
-    for i, bit in enumerate(bits):
-        flat[i] = (flat[i] & ~1) | int(bit)
-    img.putdata([tuple(flat[i:i + 3]) for i in range(0, len(flat), 3)])
-    img.save(dst, "PNG")                              # harus PNG (lossless)
-
-
-def stego_extract(src) -> bytes:
-    img = Image.open(src).convert("RGB")
-    flat = [c for px in img.getdata() for c in px]
-    length = int("".join(str(c & 1) for c in flat[:32]), 2)
-    if length <= 0 or (length + 4) * 8 > len(flat):
-        raise ValueError("Tidak ada pesan tersembunyi di gambar ini.")
-    bits = "".join(str(c & 1) for c in flat[32:32 + length * 8])
-    return bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits), 8))
-
+from medilock_store import Store, data_secret
 
 # ====================== 6. DATABASE + BLOCKCHAIN ======================
+STORE = Store(DB_FILE)
+STORE.migrate()
 DB = sqlite3.connect(DB_FILE)
-DB.execute("""CREATE TABLE IF NOT EXISTS users(
-    id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE,
-    salt TEXT, hash TEXT, dibuat TEXT)""")
-DB.execute("""CREATE TABLE IF NOT EXISTS records(
-    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, tanggal TEXT,
-    kategori TEXT, pasien_enc TEXT, catatan_enc TEXT)""")
-DB.execute("""CREATE TABLE IF NOT EXISTS blocks(
-    idx INTEGER PRIMARY KEY, ts TEXT, data TEXT,
-    prev_hash TEXT, nonce INTEGER, hash TEXT, user_id INTEGER)""")
-DB.commit()
-
-
-def sha256(s: str) -> str:
-    return hashlib.sha256(s.encode()).hexdigest()
-
-
-def hitung_hash(idx, ts, data, prev, nonce):
-    return sha256(f"{idx}|{ts}|{data}|{prev}|{nonce}")
 
 
 def tambah_blok(data: str, user_id: int = 0):
@@ -329,97 +126,6 @@ def verifikasi_chain():
     return True, "Semua blok valid. Data rekam medis tidak pernah diubah."
 
 
-def cari_user(username):
-    return DB.execute("SELECT id, salt, hash FROM users WHERE username=?",
-                      (username.lower(),)).fetchone()
-
-
-# ====================== 7. BIOMETRIK WAJAH ======================
-def _detektor():
-    """Cari file cascade: folder proyek, folder data, lalu folder bawaan OpenCV."""
-    kandidat = [os.path.join(BASE, CASCADE_NAMA), os.path.join(DATA, CASCADE_NAMA)]
-    if hasattr(cv2, "data"):
-        kandidat.append(os.path.join(cv2.data.haarcascades, CASCADE_NAMA))
-    for path in kandidat:
-        if os.path.isfile(path):
-            det = cv2.CascadeClassifier(path)
-            if not det.empty():
-                return det
-    raise FileNotFoundError(
-        f"File {CASCADE_NAMA} tidak ditemukan.\n"
-        f"Letakkan file tersebut di folder:\n{BASE}")
-
-
-def biometrik_daftar(face_path) -> bool:
-    if not HAS_CV:
-        return messagebox.askyesno("Biometrik (Simulasi)",
-                                   "OpenCV tidak terpasang.\nDaftarkan sidik jari simulasi?")
-    try:
-        det = _detektor()
-    except FileNotFoundError as ex:
-        messagebox.showerror("Biometrik", str(ex))
-        return False
-    cap, samples = cv2.VideoCapture(0, cv2.CAP_DSHOW), []
-    while len(samples) < 40:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        for (x, y, w, h) in det.detectMultiScale(gray, 1.3, 5)[:1]:
-            samples.append(cv2.resize(gray[y:y + h, x:x + w], (200, 200)))
-            cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 255, 0), 2)
-        cv2.putText(frame, f"Merekam wajah {len(samples)}/40 (q = batal)", (10, 25),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
-        cv2.imshow("Daftar Wajah", frame)
-        if cv2.waitKey(100) & 0xFF == ord("q"):
-            break
-    cap.release()
-    cv2.destroyAllWindows()
-    if len(samples) < 20:
-        return False
-    rec = cv2.face.LBPHFaceRecognizer_create()
-    rec.train(samples, np.zeros(len(samples), dtype=np.int32))
-    rec.write(face_path)
-    return True
-
-
-def biometrik_verifikasi(face_path) -> bool:
-    if not HAS_CV:
-        return messagebox.askyesno("Biometrik (Simulasi)", "Sidik jari simulasi cocok?")
-    if not os.path.exists(face_path):
-        messagebox.showerror("Biometrik", "Data wajah akun ini tidak ditemukan.")
-        return False
-    try:
-        det = _detektor()
-    except FileNotFoundError as ex:
-        messagebox.showerror("Biometrik", str(ex))
-        return False
-    rec = cv2.face.LBPHFaceRecognizer_create()
-    rec.read(face_path)
-    cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-    cocok, mulai = 0, time.time()
-    while time.time() - mulai < 10 and cocok < 5:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        for (x, y, w, h) in det.detectMultiScale(gray, 1.3, 5)[:1]:
-            _, conf = rec.predict(cv2.resize(gray[y:y + h, x:x + w], (200, 200)))
-            warna = (0, 255, 0) if conf < FACE_THRESHOLD else (0, 0, 255)
-            if conf < FACE_THRESHOLD:
-                cocok += 1
-            cv2.rectangle(frame, (x, y), (x + w, y + h), warna, 2)
-        cv2.putText(frame, "Verifikasi wajah... (q = batal)", (10, 25),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
-        cv2.imshow("Login Biometrik", frame)
-        if cv2.waitKey(100) & 0xFF == ord("q"):
-            break
-    cap.release()
-    cv2.destroyAllWindows()
-    return cocok >= 5
-
-
-# ====================== KOMPONEN UI ======================
 def gaya_ttk():
     st = ttk.Style()
     st.theme_use("clam")
@@ -642,16 +348,17 @@ class App(tk.Tk):
 
     def login(self):
         username, pw = self.e_user.get().strip().lower(), self.e_pw.get()
-        u = cari_user(username) if username else None
-        if not u or not hmac.compare_digest(hash_password(pw, bytes.fromhex(u[1])), u[2]):
-            messagebox.showerror("Gagal", "Username atau password salah.")
-            return
-        if not biometrik_verifikasi(path_wajah(username)):
-            messagebox.showerror("Gagal", "Verifikasi biometrik gagal.")
+        try:
+            account = STORE.login(username, pw)
+            if account["role"] != "medic":
+                raise ValueError("Akses klinis hanya untuk Tenaga Medis.")
+            secret = data_secret(account, pw)
+        except ValueError as error:
+            messagebox.showerror("Gagal", str(error))
             return
         self.config(cursor="watch")
         self.update()
-        self.user, self.user_id, self.password = username, u[0], pw
+        self.user, self.user_id, self.password = username, account["id"], secret
         self.rsa = muat_rsa(username)
         self.sudah_logout = False
         self.config(cursor="")
@@ -671,28 +378,13 @@ class App(tk.Tk):
     def daftar(self):
         username = self.e_user.get().strip().lower()
         pw, pw2 = self.e_pw.get(), self.e_pw2.get()
-        if not re.fullmatch(r"[a-z0-9_]{3,20}", username):
-            messagebox.showwarning("Username tidak valid",
-                                   "Username 3-20 karakter, hanya huruf, angka, dan underscore.")
+        try:
+            if pw != pw2:
+                raise ValueError("Password dan konfirmasi harus sama.")
+            STORE.register(username, pw)
+        except ValueError as error:
+            messagebox.showerror("Gagal", str(error))
             return
-        if cari_user(username):
-            messagebox.showwarning("Username dipakai", "Username sudah terdaftar. Pilih yang lain.")
-            return
-        if len(pw) < 6 or pw != pw2:
-            messagebox.showwarning("Password", "Password minimal 6 karakter dan harus sama.")
-            return
-        if not biometrik_daftar(path_wajah(username)):
-            messagebox.showerror("Gagal", "Pendaftaran biometrik gagal / dibatalkan.")
-            return
-        self.config(cursor="watch")
-        self.update()
-        salt = secrets.token_bytes(16)
-        DB.execute("INSERT INTO users(username, salt, hash, dibuat) VALUES(?,?,?,?)",
-                   (username, salt.hex(), hash_password(pw, salt),
-                    datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
-        DB.commit()
-        muat_rsa(username)                            # buat kunci RSA akun ini
-        self.config(cursor="")
         messagebox.showinfo("Berhasil", f"Akun '{username}' dibuat. Silakan login.")
         self.tampil_login()
 

@@ -105,15 +105,20 @@ def _sidecar(path) -> Path:
     return Path(os.fspath(path) + ".sface.json")
 
 
-def save_profile(path, embeddings) -> None:
-    """Atomically save a versioned JSON sidecar; leave any legacy file intact."""
+def encode_profile(embeddings) -> str:
     templates = _templates(embeddings)
-    _centroid(templates)  # Reject unusable profiles before touching the filesystem.
+    _centroid(templates)
     payload = {
         "version": PROFILE_VERSION,
         "model": RECOGNIZER_MODEL,
         "embeddings": templates,
     }
+    return json.dumps(payload, allow_nan=False, separators=(",", ":"))
+
+
+def save_profile(path, embeddings) -> None:
+    """Atomically save a versioned JSON sidecar; leave any legacy file intact."""
+    payload = encode_profile(embeddings)
     destination = _sidecar(path)
     temporary = None
     try:
@@ -126,7 +131,7 @@ def save_profile(path, embeddings) -> None:
             delete=False,
         ) as stream:
             temporary = stream.name
-            json.dump(payload, stream, allow_nan=False, separators=(",", ":"))
+            stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, destination)
@@ -159,14 +164,16 @@ def load_profile(path) -> list[list[float]]:
     """Load validated unit templates from the sidecar; never read legacy YAML."""
     source = _sidecar(path)
     try:
-        with source.open(encoding="utf-8") as stream:
-            payload = json.load(
-                stream,
-                object_pairs_hook=_json_object,
-                parse_constant=_invalid_constant,
-            )
-    except (OSError, ValueError, RecursionError) as exc:
+        return decode_profile(source.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError) as exc:
         raise FaceAuthError(f"Cannot read SFace profile: {source}") from exc
+
+
+def decode_profile(encoded) -> list[list[float]]:
+    try:
+        payload = json.loads(encoded, object_pairs_hook=_json_object, parse_constant=_invalid_constant)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise FaceAuthError("Cannot decode SFace profile.") from exc
     if not isinstance(payload, dict) or set(payload) != {
         "version",
         "model",
@@ -322,14 +329,41 @@ def _consistent(samples: list[list[float]]) -> bool:
     return all(match_score(sample, samples) >= COSINE_THRESHOLD for sample in samples)
 
 
+class EnrollmentGate:
+    """Collect spaced samples of one identity, resetting on invalid observations."""
+
+    def __init__(self):
+        self.samples = []
+        self.last_sample = None
+        self.identity_changed = False
+
+    def update(self, embedding, now):
+        self.identity_changed = False
+        if embedding is None or (
+            self.last_sample is not None and now - self.last_sample > VERIFICATION_MAX_GAP
+        ):
+            self.samples.clear()
+            self.last_sample = None
+        if embedding is None:
+            return False
+        if self.samples and match_score(embedding, self.samples) < COSINE_THRESHOLD:
+            self.identity_changed = True
+        elif self.last_sample is None or now - self.last_sample >= ENROLLMENT_INTERVAL:
+            self.samples.append(embedding)
+            self.last_sample = now
+            self.identity_changed = not _consistent(self.samples)
+        if self.identity_changed:
+            self.samples.clear()
+            self.last_sample = None
+        return len(self.samples) >= ENROLLMENT_SAMPLES
+
+
 def _session(engine, access_allowed, templates, debug):
     cv2 = engine._cv2
     enrolling = templates is None
     title = "SFace enrollment" if enrolling else "SFace verification"
     timeout = ENROLLMENT_TIMEOUT if enrolling else VERIFICATION_TIMEOUT
-    samples = []
-    last_sample = None
-    gate = VerificationGate()
+    gate = EnrollmentGate() if enrolling else VerificationGate()
     capture = None
     window_created = False
     started = time.monotonic()
@@ -351,23 +385,13 @@ def _session(engine, access_allowed, templates, debug):
             embedding = engine.feature(frame)
             now = time.monotonic()
             score = None
-            identity_changed = False
             if enrolling:
-                if embedding is not None:
-                    if samples and match_score(embedding, samples) < COSINE_THRESHOLD:
-                        identity_changed = True
-                    elif (
-                        last_sample is None or now - last_sample >= ENROLLMENT_INTERVAL
-                    ):
-                        samples.append(embedding)
-                        last_sample = now
-                        identity_changed = not _consistent(samples)
-                ready = len(samples) >= ENROLLMENT_SAMPLES and not identity_changed
+                ready = gate.update(embedding, now)
             else:
                 if embedding is not None:
                     score = match_score(embedding, templates)
                 ready = gate.update(score, now)
-            progress = len(samples) if enrolling else gate.matches
+            progress = len(gate.samples) if enrolling else gate.matches
             if debug:
                 print(f"[BIOMETRIK SFace] score={score} progress={progress}")
             instruction = (
@@ -406,10 +430,10 @@ def _session(engine, access_allowed, templates, debug):
                 return False
             if time.monotonic() - started >= timeout:
                 return False
-            if identity_changed:
+            if enrolling and gate.identity_changed:
                 return False
             if ready:
-                return samples if enrolling else True
+                return gate.samples if enrolling else True
         return False
     except FaceAuthError:
         raise
@@ -435,11 +459,8 @@ def enroll(profile_path, model_dir, access_allowed, debug=False) -> bool:
     leaves the existing profile untouched. Model/camera/profile errors raise
     FaceAuthError. model_dir is normally the project's root/models directory.
     """
-    if not _allowed(access_allowed, debug):
-        return False
-    engine = FaceEngine(model_dir)
-    samples = _session(engine, access_allowed, None, debug)
-    if samples is False or not _allowed(access_allowed, debug):
+    samples = capture_local(model_dir, access_allowed, debug=debug)
+    if samples is False:
         return False
     save_profile(profile_path, samples)
     return True
@@ -454,6 +475,12 @@ def verify(profile_path, model_dir, access_allowed, debug=False) -> bool:
     if not _allowed(access_allowed, debug):
         return False
     templates = load_profile(profile_path)
+    return capture_local(model_dir, access_allowed, templates, debug=debug) is True
+
+
+def capture_local(model_dir, access_allowed, templates=None, debug=False):
+    if not _allowed(access_allowed, debug):
+        return False
     engine = FaceEngine(model_dir)
     result = _session(engine, access_allowed, templates, debug)
-    return result is True and _allowed(access_allowed, debug)
+    return result if _allowed(access_allowed, debug) else False
